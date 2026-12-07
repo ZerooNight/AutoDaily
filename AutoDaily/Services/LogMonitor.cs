@@ -19,42 +19,47 @@ public sealed class LogMonitor
         public readonly StringBuilder Pending = new();
     }
 
-    private sealed record Marker(string Text, Regex? Pattern)
-    {
-        /// <summary>符合時傳回位置，否則 -1。</summary>
-        public int MatchIndex(string line)
-        {
-            if (Pattern == null) return line.IndexOf(Text, StringComparison.OrdinalIgnoreCase);
-            var m = Pattern.Match(line);
-            return m.Success ? m.Index : -1;
-        }
-    }
+    /// <summary>最多記幾筆被忽略的失敗（只用來顯示）。</summary>
+    private const int MaxIgnoredKept = 50;
 
     private readonly List<(string Dir, string Pattern)> _specs;
-    private readonly List<Marker> _success;
-    private readonly List<Marker> _failure;
+    private readonly MarkerSet _success;
+    private readonly MarkerSet _failure;
+    private readonly MarkerSet _ignore;
+    private readonly List<string> _ignored = new();
     private readonly Dictionary<(uint Volume, ulong Index), FileState> _files = new();
     private readonly Dictionary<string, (long Length, DateTime Write)> _seenPaths = new(StringComparer.OrdinalIgnoreCase);
     private bool _begun;
 
-    private LogMonitor(List<(string, string)> specs, List<Marker> success, List<Marker> failure)
+    private LogMonitor(List<(string, string)> specs, MarkerSet success, MarkerSet failure, MarkerSet ignore)
     {
         _specs = specs;
         _success = success;
         _failure = failure;
+        _ignore = ignore;
         LastActivityUtc = DateTime.UtcNow;
     }
 
     public bool Configured => _specs.Count > 0;
-    public bool HasSuccessMarkers => _success.Count > 0;
+    public bool HasSuccessMarkers => !_success.IsEmpty;
     public bool AnyFileSeen { get; private set; }
     public string? SuccessLine { get; private set; }
+
+    /// <summary>第一個「不在忽略清單裡」的未完成訊息。</summary>
     public string? FailureLine { get; private set; }
+
+    /// <summary>出現過、但符合忽略清單而不算數的失敗。</summary>
+    public IReadOnlyList<string> IgnoredFailures => _ignored;
+
+    /// <summary>被忽略的失敗總數（可能比 IgnoredFailures 多）。</summary>
+    public int IgnoredCount { get; private set; }
+
     public DateTime LastActivityUtc { get; private set; }
     public TimeSpan IdleFor => DateTime.UtcNow - LastActivityUtc;
 
-    public static LogMonitor Create(string? logPaths, string? successMarkers, string? failureMarkers, string toolDir) =>
-        new(ParseSpecs(logPaths, toolDir), ParseMarkers(successMarkers), ParseMarkers(failureMarkers));
+    public static LogMonitor Create(string? logPaths, string? successMarkers, string? failureMarkers, string toolDir,
+        string? ignoredFailures = null) =>
+        new(ParseSpecs(logPaths, toolDir), MarkerSet.Parse(successMarkers), MarkerSet.Parse(failureMarkers), MarkerSet.Parse(ignoredFailures));
 
     /// <summary>啟動工具前呼叫：記下目前每個記錄檔的大小，之前的內容一律不看。</summary>
     public void Begin()
@@ -179,15 +184,21 @@ public sealed class LogMonitor
     {
         line = line.TrimEnd('\r').TrimStart('﻿');
         if (line.Length == 0) return;
-        if (FailureLine == null && FirstMatch(_failure, line) is var f and >= 0) FailureLine = Clip(line, f);
-        if (SuccessLine == null && FirstMatch(_success, line) is var s and >= 0) SuccessLine = Clip(line, s);
-    }
+        var simplified = ChineseScript.ToSimplified(line);
 
-    private static int FirstMatch(List<Marker> markers, string line)
-    {
-        foreach (var m in markers)
-            if (m.MatchIndex(line) is var i and >= 0) return i;
-        return -1;
+        if (_failure.Match(line, simplified) is var f and >= 0)
+        {
+            if (_ignore.Match(line, simplified) >= 0)
+            {
+                IgnoredCount++;
+                if (_ignored.Count < MaxIgnoredKept) _ignored.Add(Clip(line, f));
+            }
+            else
+            {
+                FailureLine ??= Clip(line, f);
+            }
+        }
+        if (SuccessLine == null && _success.Match(line, simplified) is var s and >= 0) SuccessLine = Clip(line, s);
     }
 
     /// <summary>長行（例如 MaaFramework 的事件記錄）從符合處附近開始截取，才看得到重點。</summary>
@@ -228,32 +239,6 @@ public sealed class LogMonitor
                 list.Add((p, "*"));
             else if (Path.GetDirectoryName(p) is { Length: > 0 } dir)
                 list.Add((dir, Path.GetFileName(p)));
-        }
-        return list;
-    }
-
-    /// <summary>每行一個訊息；以 re: 開頭的是正規表示式，# 開頭是註解。</summary>
-    private static List<Marker> ParseMarkers(string? text)
-    {
-        var list = new List<Marker>();
-        foreach (var line in SplitLines(text))
-        {
-            if (line.StartsWith("re:", StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    var re = new Regex(line[3..], RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
-                    list.Add(new Marker(line, re));
-                }
-                catch (ArgumentException ex)
-                {
-                    Logger.Write($"　正規表示式有誤，已略過：{line}（{ex.Message}）", LogLevel.Warn);
-                }
-            }
-            else
-            {
-                list.Add(new Marker(line, null));
-            }
         }
         return list;
     }

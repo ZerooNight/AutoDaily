@@ -6,6 +6,7 @@ publish/
 # 執行時產生（設定與記錄放在 exe 旁邊）
 config.json
 config.json.bad
+muted-devices.json
 logs/
 
 # 編輯器

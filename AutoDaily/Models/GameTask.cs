@@ -24,6 +24,7 @@ public sealed class GameTask : ObservableObject
     private string? _logPaths;
     private string? _successMarkers;
     private string? _failureMarkers;
+    private string? _ignoredFailures;
     private int _maxRetries = 1;
     private int _logStallMinutes = 10;
     private bool? _keepCursorInGame;
@@ -106,6 +107,9 @@ public sealed class GameTask : ObservableObject
 
     /// <summary>代表沒完成的訊息（任一行出現就判定未完成）。</summary>
     public string? FailureMarkers { get => _failureMarkers; set => SetProperty(ref _failureMarkers, value); }
+
+    /// <summary>可以忽略的失敗：未完成訊息那一行包含這些文字就不算（不重跑）。</summary>
+    public string? IgnoredFailures { get => _ignoredFailures; set => SetProperty(ref _ignoredFailures, value); }
 
     /// <summary>沒完成時自動重跑幾次。</summary>
     public int MaxRetries { get => _maxRetries; set => SetProperty(ref _maxRetries, value); }
@@ -306,6 +310,7 @@ public sealed class GameTask : ObservableObject
         LogPaths = o.LogPaths;
         SuccessMarkers = o.SuccessMarkers;
         FailureMarkers = o.FailureMarkers;
+        IgnoredFailures = o.IgnoredFailures;
         MaxRetries = o.MaxRetries;
         LogStallMinutes = o.LogStallMinutes;
     }

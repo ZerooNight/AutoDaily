@@ -19,7 +19,10 @@ public static class Logger
 
     public static event Action<LogEntry>? Logged;
 
-    public static string LogDir => Path.Combine(ConfigService.BaseDir, "logs");
+    public static string LogDir => DirOverride ?? Path.Combine(ConfigService.BaseDir, "logs");
+
+    /// <summary>開發用：讀另一個資料夾的紀錄（例如拿實際使用中的紀錄來截圖）。</summary>
+    internal static string? DirOverride { get; set; }
 
     public static void Write(string message, LogLevel level = LogLevel.Info)
     {

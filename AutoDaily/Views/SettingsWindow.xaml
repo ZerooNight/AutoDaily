@@ -49,8 +49,25 @@
                     </Border>
                     <TextBlock Style="{StaticResource HintText}" Text="睡眠與關機前會倒數 60 秒，期間可以取消。" />
 
+                    <TextBlock Style="{StaticResource FieldLabel}" Text="按「停止」時" />
+                    <Border HorizontalAlignment="Left" Padding="2" Background="{StaticResource InputBg}"
+                            BorderBrush="#2A3144" BorderThickness="1" CornerRadius="10">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="StopKeepGame" Content="保留遊戲" GroupName="stop" Style="{StaticResource SegmentRadio}" />
+                            <RadioButton x:Name="StopKeepAll" Content="全部保留" GroupName="stop" Style="{StaticResource SegmentRadio}" />
+                            <RadioButton x:Name="StopCloseAll" Content="全部關閉" GroupName="stop" Style="{StaticResource SegmentRadio}" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Style="{StaticResource HintText}"
+                               Text="保留遊戲：關閉自動化程式，遊戲（含啟動器、模擬器）留著，可以直接接手玩。&#x0a;全部保留：自動化程式和遊戲都不關，只停止本程式（之後的項目不會再跑），想在工具裡自己處理時用。&#x0a;全部關閉：自動化程式和遊戲（模擬器）都關閉。" />
+
                     <TextBlock Style="{StaticResource FieldLabel}" Text="任務之間等待（秒）" />
                     <TextBox x:Name="DelayBox" Width="120" HorizontalAlignment="Left" />
+
+                    <CheckBox x:Name="MuteToggle" Margin="0,20,0,0" Content="執行期間把電腦靜音（跑完自動恢復）"
+                              Style="{StaticResource ToggleSwitch}" />
+                    <TextBlock Margin="52,4,0,0" Style="{StaticResource HintText}"
+                               Text="開始執行時把所有播放裝置設成靜音；跑完、按停止，甚至本程式中途被關掉，之後都會恢復。原本就是靜音的裝置不會被打開。" />
 
                     <!-- 排程 -->
                     <Border Margin="0,22,0,0" Padding="18,16" Background="{StaticResource CardBg}"

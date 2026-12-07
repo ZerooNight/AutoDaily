@@ -403,6 +403,14 @@
                             <ToggleButton x:Name="LogToggle" Content="執行紀錄" IsChecked="True"
                                           Style="{StaticResource ExpanderToggle}" />
                             <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                                <Button Click="DailyReport_Click" Style="{StaticResource SmallGhostButton}"
+                                        ToolTip="看每一天各遊戲實際跑了哪些項目，以及和前幾天比有沒有少跑">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Margin="0,1,6,0" VerticalAlignment="Center"
+                                                   FontFamily="{StaticResource IconFont}" FontSize="11" Text="&#xE81C;" />
+                                        <TextBlock VerticalAlignment="Center" Text="每日紀錄" />
+                                    </StackPanel>
+                                </Button>
                                 <Button Click="OpenLogs_Click" Content="開啟記錄資料夾" Style="{StaticResource SmallGhostButton}" />
                                 <Button Command="{Binding ClearLogCommand}" Content="清除" Style="{StaticResource SmallGhostButton}" />
                             </StackPanel>

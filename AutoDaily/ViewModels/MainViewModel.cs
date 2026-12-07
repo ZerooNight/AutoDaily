@@ -69,6 +69,8 @@ public sealed class MainViewModel : ObservableObject
         UpdateSummary();
         ProgressText = $"0 / {Tasks.Count(t => t.Enabled)}";
         Logger.Write("準備就緒。拖曳卡片可調整順序，右側開關決定是否執行。");
+        if (SystemAudio.HasPendingRestore)
+            RestoreSystemAudio("上次執行沒有正常結束，已恢復當時被靜音的電腦聲音");
         foreach (var t in Tasks.Where(t => t.Enabled && !t.HasExe))
             Logger.Write($"{t.Name}：尚未設定程式路徑，請點卡片右側的齒輪設定。", LogLevel.Warn);
     }
@@ -179,6 +181,7 @@ public sealed class MainViewModel : ObservableObject
         var stopped = false;
 
         Power.KeepAwake(true);
+        var muted = Settings.MuteDuringRun && MuteSystemAudio();
         foreach (var t in Tasks)
         {
             t.State = queue.Contains(t) ? RunState.Queued : RunState.Idle;
@@ -208,6 +211,7 @@ public sealed class MainViewModel : ObservableObject
                 t.LastDurationSeconds = (int)t.Elapsed.TotalSeconds;
                 t.LastResult = state;
                 Logger.Write($"{t.Name}：{message}（{GameTask.FormatDuration(t.Elapsed)}）", LevelOf(state));
+                if (state != RunState.Stopped) await WarnIfFewerStepsAsync(t);
 
                 Progress = (i + 1) / (double)queue.Count;
                 ProgressText = $"{i + 1} / {queue.Count}";
@@ -248,6 +252,7 @@ public sealed class MainViewModel : ObservableObject
                 if (t.State == RunState.Running) t.State = RunState.Failed;
             }
             Power.KeepAwake(false);
+            if (muted) RestoreSystemAudio("已恢復電腦聲音");
             _runCts.Dispose();
             _runCts = null;
             IsRunning = false;
@@ -264,6 +269,56 @@ public sealed class MainViewModel : ObservableObject
         CurrentText = $"全部完成！總耗時 {GameTask.FormatDuration(total.Elapsed)}";
         Logger.Write($"══ {CurrentText} ══", LogLevel.Success);
         if (single == null) await RunPostActionAsync();
+    }
+
+    /// <summary>
+    /// 跑完一個遊戲後，和最近幾天比對工具實際跑了哪些項目；少跑了就在紀錄裡提醒
+    /// （例如單獨測試後忘了把其他項目打開，工具照樣正常結束、會被當成完成）。
+    /// </summary>
+    private static async Task WarnIfFewerStepsAsync(GameTask task)
+    {
+        if (!DailyReport.SupportsSteps(task)) return;
+        try
+        {
+            var snapshot = task.Clone();
+            var warnings = await Task.Run(() => DailyReport.CheckToday(snapshot));
+            foreach (var warning in warnings)
+                Logger.Write($"　⚠ {task.Name}：{warning}（可按「每日紀錄」查看）", LogLevel.Warn);
+        }
+        catch (Exception ex)
+        {
+            Logger.Write($"　比對 {task.Name} 的項目時發生錯誤：{ex.Message}", LogLevel.Warn);
+        }
+    }
+
+    /// <summary>執行前把所有播放裝置靜音；傳回是否需要在結束後恢復。</summary>
+    private static bool MuteSystemAudio()
+    {
+        try
+        {
+            var count = SystemAudio.MuteAll();
+            Logger.Write(count > 0 ? "已將電腦靜音，跑完會自動恢復" : "電腦原本就是靜音，維持不變");
+            return count > 0;
+        }
+        catch (Exception ex)
+        {
+            Logger.Write($"無法將電腦靜音：{ex.Message}", LogLevel.Warn);
+            // 可能已經靜音了一部分，結束時照樣嘗試恢復
+            return SystemAudio.HasPendingRestore;
+        }
+    }
+
+    private static void RestoreSystemAudio(string message)
+    {
+        try
+        {
+            SystemAudio.Restore();
+            Logger.Write(message);
+        }
+        catch (Exception ex)
+        {
+            Logger.Write($"無法恢復電腦聲音：{ex.Message}", LogLevel.Warn);
+        }
     }
 
     /// <summary>由排程或第二個實例觸發：先倒數讓人有機會取消。</summary>

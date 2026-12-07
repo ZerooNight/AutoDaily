@@ -60,7 +60,13 @@ public partial class MainWindow : Window
         }
 
         e.Cancel = true;
-        if (!MessageDialog.Show(this, "任務執行中", "目前仍有任務正在執行，確定要中止並關閉嗎？\n正在執行的自動化程式會被關閉。",
+        var what = _vm.Settings.StopBehavior switch
+        {
+            Models.StopBehavior.KeepAll => "自動化程式和遊戲都會保留。",
+            Models.StopBehavior.CloseAll => "正在執行的自動化程式和遊戲都會被關閉。",
+            _ => "正在執行的自動化程式會被關閉，遊戲會保留。",
+        };
+        if (!MessageDialog.Show(this, "任務執行中", $"目前仍有任務正在執行，確定要中止並關閉嗎？\n{what}",
                 "中止並關閉", "繼續執行", danger: true))
             return;
 
@@ -100,6 +106,21 @@ public partial class MainWindow : Window
     {
         var dialog = new SettingsWindow(_vm.Settings) { Owner = this };
         if (dialog.ShowDialog() == true) _vm.Save();
+    }
+
+    private DailyReportWindow? _report;
+
+    private void DailyReport_Click(object sender, RoutedEventArgs e)
+    {
+        // 已經開著就叫到前面，不重複開
+        if (_report is { IsLoaded: true })
+        {
+            _report.Activate();
+            return;
+        }
+        _report = new DailyReportWindow(_vm.Tasks) { Owner = this };
+        _report.Closed += (_, _) => _report = null;
+        _report.Show();
     }
 
     private void OpenLogs_Click(object sender, RoutedEventArgs e)

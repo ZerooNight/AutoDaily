@@ -25,6 +25,64 @@ internal static class DebugSnapshot
             Environment.Exit(0);
         }
 
+        // 用一份設定檔試跑「舊預設換成新版」，列出每個任務哪些欄位會被換掉
+        var cc = Array.IndexOf(args, "--check-config");
+        if (cc >= 0 && cc + 2 < args.Length)
+        {
+            var cfg = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(args[cc + 1]), Services.ConfigService.JsonOptions)!;
+            var report = new System.Text.StringBuilder();
+            foreach (var task in cfg.Tasks)
+            {
+                var before = (task.SuccessMarkers, task.FailureMarkers, task.GameProcesses, task.IgnoredFailures);
+                Services.Presets.FillMissing(task);
+                report.AppendLine($"[{task.Name}] 完成文字{(before.SuccessMarkers == task.SuccessMarkers ? "不變" : "→新版")}、" +
+                                  $"未完成文字{(before.FailureMarkers == task.FailureMarkers ? "不變" : "→新版")}、" +
+                                  $"遊戲程式{(before.GameProcesses == task.GameProcesses ? "不變" : $"→ {task.GameProcesses}")}、" +
+                                  $"忽略清單{(before.IgnoredFailures == null ? $"→ {task.IgnoredFailures}" : "不變")}");
+            }
+            report.AppendLine($"按停止時={cfg.Settings.StopBehavior}");
+            File.WriteAllText(args[cc + 2], report.ToString());
+            Environment.Exit(0);
+        }
+
+        // 用一份設定檔，逐日列出每日紀錄會提醒的內容（檢查會不會太吵）
+        var sr = Array.IndexOf(args, "--scan-report");
+        if (sr >= 0 && sr + 3 < args.Length)
+        {
+            var cfg = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(args[sr + 1]), Services.ConfigService.JsonOptions)!;
+            Services.Logger.DirOverride = args[sr + 2];
+            var sb = new System.Text.StringBuilder();
+            for (var d = DateTime.Today.AddDays(-21); d <= DateTime.Today; d = d.AddDays(1))
+            {
+                foreach (var r in Services.DailyReport.Build(d, cfg.Tasks).Where(r => r.Tool is { HasLog: true }))
+                {
+                    var steps = r.Tool!.Steps;
+                    sb.AppendLine($"{d:MM-dd} {r.Task.Name,-8} 項目 {steps.Count,2}（✗{steps.Count(s => s.Status == Services.StepStatus.Failed)}）" +
+                                  $" 排 {r.Tool.Planned?.ToString() ?? "-",2}  {string.Join(" / ", r.Warnings)}");
+                }
+            }
+            File.WriteAllText(args[sr + 3], sb.ToString());
+            Environment.Exit(0);
+        }
+
+        var tr = Array.IndexOf(args, "--test-report");
+        if (tr >= 0 && tr + 1 < args.Length)
+        {
+            var sb = new System.Text.StringBuilder();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            DailyReportSelfTest(sb);
+            sb.AppendLine($"耗時 {sw.Elapsed.TotalSeconds:F1} 秒");
+            File.WriteAllText(args[tr + 1], sb.ToString());
+            Environment.Exit(0);
+        }
+
+        var a = Array.IndexOf(args, "--test-audio");
+        if (a >= 0 && a + 1 < args.Length)
+        {
+            File.WriteAllText(args[a + 1], AudioSelfTest());
+            Environment.Exit(0);
+        }
+
         var i = Array.IndexOf(args, "--snapshot");
         if (i < 0 || i + 1 >= args.Length) return false;
         var path = args[i + 1];
@@ -41,8 +99,20 @@ internal static class DebugSnapshot
         var ex = Array.IndexOf(args, "--exe");
         if (ex >= 0 && ex + 1 < args.Length) editTask.ExePath = args[ex + 1];
 
+        // 每日紀錄：可用 --tasks-from 指定設定檔（例如實際用的 config.json）、--date 指定日期
+        var tf = Array.IndexOf(args, "--tasks-from");
+        var reportTasks = tf >= 0 && tf + 1 < args.Length
+            ? System.Text.Json.JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(args[tf + 1]), Services.ConfigService.JsonOptions)!.Tasks
+            : vm.Tasks.ToList();
+        var dt = Array.IndexOf(args, "--date");
+        DateTime? reportDay = dt >= 0 && dt + 1 < args.Length ? DateTime.Parse(args[dt + 1]) : null;
+        // 只讀不寫：主畫面物件已經建好，之後不會再寫入這個資料夾
+        var lf = Array.IndexOf(args, "--logs-from");
+        if (lf >= 0 && lf + 1 < args.Length && view == "report") Services.Logger.DirOverride = args[lf + 1];
+
         Window window = view switch
         {
+            "report" => new DailyReportWindow(reportTasks, reportDay),
             "edit" => new TaskEditWindow(editTask, isNew: false),
             "settings" => new SettingsWindow(vm.Settings.Clone()),
             _ => new MainWindow(vm),
@@ -60,6 +130,18 @@ internal static class DebugSnapshot
         window.ShowActivated = false;
         window.Show();
         Pump(TimeSpan.FromMilliseconds(700));
+        if (window is DailyReportWindow reportWindow)
+        {
+            var until = DateTime.Now.AddSeconds(30);
+            while (!reportWindow.Ready.IsCompleted && DateTime.Now < until) Pump(TimeSpan.FromMilliseconds(200));
+            Pump(TimeSpan.FromMilliseconds(400));
+            // --expand：展開第一張卡片的原始記錄
+            if (args.Contains("--expand") && FindChild<System.Windows.Controls.Primitives.ToggleButton>(reportWindow) is { } toggle)
+            {
+                toggle.IsChecked = true;
+                Pump(TimeSpan.FromMilliseconds(400));
+            }
+        }
         var s = Array.IndexOf(args, "--scroll");
         if ((args.Contains("--scroll-end") || s >= 0) && FindChild<System.Windows.Controls.ScrollViewer>(window) is { } scroller)
         {
@@ -120,6 +202,40 @@ internal static class DebugSnapshot
         // 3. 使用者中止 → 關閉工具，狀態為 Stopped
         await Case("user-stop", "/c powershell -NoProfile -Command Start-Sleep 60", "", false, 5,
             (s, t) => s == RunState.Stopped && t < 15, cancelAfterMs: 3000);
+        // 3a. 按停止時的三種處理：「遊戲」(ping) 與「工具」(powershell) 各自有沒有留著
+        async Task StopCase(string name, StopBehavior behavior, bool expectGame, bool expectTool)
+        {
+            Services.TaskRunner.KillByNames(new[] { "PING.EXE" });
+            var started = DateTime.Now;
+            var task = new GameTask
+            {
+                Name = name, ExePath = cmd, GameProcesses = "PING.EXE", KillGameAfter = false,
+                TimeoutMinutes = 5, GameStartTimeoutMinutes = 0,
+                Arguments = "/c start \"\" /min ping -n 120 127.0.0.1 & powershell -NoProfile -Command Start-Sleep 60",
+            };
+            using var cts = new CancellationTokenSource();
+            cts.CancelAfter(4000);
+            var (state, msg, _) = await Services.TaskRunner.RunOnceAsync(task, new AppSettings { StopBehavior = behavior }, cts.Token);
+            await Task.Delay(1000);
+
+            var game = System.Diagnostics.Process.GetProcessesByName("PING").Length > 0;
+            var tools = System.Diagnostics.Process.GetProcessesByName("powershell")
+                .Where(p => { try { return p.StartTime >= started; } catch { return false; } }).ToList();
+            var tool = tools.Count > 0;
+            lock (sb) sb.AppendLine($"{(state == RunState.Stopped && game == expectGame && tool == expectTool ? "PASS" : "FAIL")} {name}: {state} 遊戲還在={game} 工具還在={tool}");
+
+            foreach (var p in tools)
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                p.Dispose();
+            }
+            Services.TaskRunner.KillByNames(new[] { "PING.EXE" });
+        }
+
+        await StopCase("stop-keep-game", StopBehavior.KeepGame, expectGame: true, expectTool: false);
+        await StopCase("stop-keep-all", StopBehavior.KeepAll, expectGame: true, expectTool: true);
+        await StopCase("stop-close-all", StopBehavior.CloseAll, expectGame: false, expectTool: false);
+
         // 3b. 工具開著但遊戲一直沒出現（MaaEnd 沒設定自動執行）→ 1 分鐘後判定失敗並關閉工具
         await Case("game-never-starts", "/c powershell -NoProfile -Command Start-Sleep 300", "NeverStartedGame.exe", false, 5,
             (s, t) => s == RunState.Failed && t >= 59 && t < 75, gameStartMin: 1);
@@ -131,11 +247,110 @@ internal static class DebugSnapshot
         sb.AppendLine($"{(ms == RunState.Failed ? "PASS" : "FAIL")} missing-exe: {ms} '{mm}'");
 
         CursorKeeperSelfTest(sb);
+        sb.AppendLine(AudioSelfTest());
         await MuMuSelfTest(sb);
         await CloseCopiesSelfTest(sb, settings, cmd);
         await LogCheckSelfTest(sb, settings, cmd);
         ReplayRealLogs(sb);
+        DailyReportSelfTest(sb);
         return sb.ToString();
+    }
+
+    /// <summary>用各工具的真實記錄檢查每日紀錄的整理結果（找不到工具或記錄就略過）。</summary>
+    private static void DailyReportSelfTest(System.Text.StringBuilder sb)
+    {
+        var tools = Environment.GetEnvironmentVariable("AUTODAILY_TOOLS") is { Length: > 0 } custom ? custom : @"D:\Auto";
+        GameTask? Make(string preset, string exe)
+        {
+            var path = Path.Combine(tools, exe);
+            if (!File.Exists(path)) return null;
+            var t = Services.Presets.CreateTask(Services.Presets.All.First(p => p.Key == preset));
+            t.ExePath = path;
+            return t;
+        }
+
+        string Steps(Services.TaskDayReport r) =>
+            string.Join(" ", r.Tool?.Steps.Select(s => (s.Status == Services.StepStatus.Ran ? "✓" : s.Status == Services.StepStatus.Failed ? "✗" : "·") + s.Name) ?? Array.Empty<string>());
+
+        void Check(string name, GameTask? task, DateTime day, Func<Services.TaskDayReport, bool> expect)
+        {
+            if (task == null)
+            {
+                sb.AppendLine($"SKIP {name}: 找不到工具");
+                return;
+            }
+            var r = Services.DailyReport.Build(day, new[] { task })[0];
+            if (r.Tool is not { HasLog: true })
+            {
+                sb.AppendLine($"SKIP {name}: {day:M/d} 的記錄已被工具刪除");
+                return;
+            }
+            sb.AppendLine($"{(expect(r) ? "PASS" : "FAIL")} {name}: 排了={r.Tool.Planned} 項目=[{Steps(r)}] " +
+                          $"沒啟用={string.Join("、", r.Tool.Disabled)} 警告={string.Join(" / ", r.Warnings)}");
+        }
+
+        var endfield = Make("endfield", @"MaaEnd-win-x86_64-v2.2.0\MaaEnd.exe");
+        // 11/26：只跑了 2 項（11/25 單獨測試後忘了打開其他項目）→ 要提醒少跑、列出拜訪好友等
+        Check("report-maaend-missing", endfield, new DateTime(2026, 11, 26),
+            r => r.Tool!.Planned == 2 && r.RecentMaxPlanned == 10 && r.Missing.Any(m => m.Contains("拜訪好友")) && r.Warnings.Count == 1);
+        // 12/04：已經錯了 9 天，前一週也都只有 2 項 → 仍要靠「排了幾個」抓到
+        Check("report-maaend-long-broken", endfield, new DateTime(2026, 12, 4),
+            r => r.Tool!.Planned == 2 && r.RecentMaxPlanned == 10 && r.Missing.Any(m => m.Contains("基建任務")));
+        // 11/24：正常的 10 項 → 不提醒
+        Check("report-maaend-normal", endfield, new DateTime(2026, 11, 24),
+            r => r.Tool!.Planned == 10 && r.Warnings.Count == 0 && r.Tool.Steps.Any(s => s.Name.Contains("基建任務")));
+
+        // 12/04：第一次「啟動遊戲」失敗、重跑成功；勝者的暴打場 16:54 失敗、18:41 手動再跑成功 → 都算有跑，但標「重跑後成功」
+        Check("report-dudul", Make("dudul", @"MaaDuDuL-win-x86_64-v1.4.0\MaaDuDuL.exe"), new DateTime(2026, 12, 4),
+            r => r.Tool!.Steps.Count >= 10
+                 && r.Tool.Steps.Any(s => s.Name.Contains("啟動遊戲") && s.Status == Services.StepStatus.Ran && s.FailedEarlier)
+                 && r.Tool.Steps.Any(s => s.Name.Contains("勝者的暴打場") && s.Status == Services.StepStatus.Ran && s.FailedEarlier));
+
+        // 12/04：BetterGI 一條龍 3 項，名稱從一條龍設定對出來、轉成繁體
+        Check("report-genshin", Make("genshin", @"BetterGI\BetterGI.exe"), new DateTime(2026, 12, 4),
+            r => r.Tool!.Planned == 3 && r.Tool.NamesComparable
+                 && r.Tool.Steps.Select(s => s.Name).SequenceEqual(new[] { "自動地脈花", "領取每日獎勵", "領取塵歌壺獎勵" })
+                 && r.Tool.Disabled.Contains("領取郵件"));
+
+        // 12/01：絕區零各應用；麗都城募失敗；沒啟用的應用從記錄讀出來
+        Check("report-zzz", Make("zzz", @"ZZZ\OneDragon-Launcher.exe"), new DateTime(2026, 12, 1),
+            r => r.Tool!.Steps.Any(s => s.Name == "咖啡店" && s.Status == Services.StepStatus.Ran)
+                 && r.Tool.Steps.Any(s => s.Name == "麗都城募" && s.Status == Services.StepStatus.Failed)
+                 && !r.Tool.Steps.Any(s => s.Name.Contains("登錄") || s.Name.Contains("登录"))
+                 && r.Tool.Disabled.Contains("鋤大地"));
+    }
+
+    /// <summary>
+    /// 靜音所有播放裝置再恢復（不到一秒），確認：全部變靜音、有留下恢復紀錄、
+    /// 恢復後每個裝置都回到原本狀態（原本靜音的維持靜音）。
+    /// </summary>
+    private static string AudioSelfTest()
+    {
+        try
+        {
+            if (Services.SystemAudio.HasPendingRestore) Services.SystemAudio.Restore();
+            var before = Services.SystemAudio.Snapshot();
+            if (before.Count == 0) return "SKIP audio-mute: 沒有可用的播放裝置";
+
+            var count = Services.SystemAudio.MuteAll();
+            var during = Services.SystemAudio.Snapshot();
+            var pending = Services.SystemAudio.HasPendingRestore;
+            var restoredCount = Services.SystemAudio.Restore();
+            var after = Services.SystemAudio.Snapshot();
+
+            var expected = before.Values.Count(m => !m);
+            var allMuted = during.Values.All(m => m);
+            var backToBefore = before.All(kv => after.TryGetValue(kv.Key, out var m) && m == kv.Value);
+            var ok = allMuted && backToBefore && count == expected && restoredCount == expected
+                     && pending == (expected > 0) && !Services.SystemAudio.HasPendingRestore;
+            return $"{(ok ? "PASS" : "FAIL")} audio-mute: {before.Count} 個播放裝置，原本靜音 {before.Count - expected} 個；" +
+                   $"靜音了 {count} 個、全部靜音={allMuted}、有恢復紀錄={pending}、恢復了 {restoredCount} 個、回到原狀={backToBefore}";
+        }
+        catch (Exception ex)
+        {
+            if (Services.SystemAudio.HasPendingRestore) Services.SystemAudio.Restore();
+            return $"FAIL audio-mute: {ex.GetType().Name} {ex.Message}";
+        }
     }
 
     /// <summary>
@@ -260,7 +475,8 @@ internal static class DebugSnapshot
         var bgi = Services.Presets.All.First(p => p.Key == "genshin");
 
         async Task Case(string name, string script, Func<RunState, string, double, bool> expect, Action? before = null,
-            string? success = null, string? failure = null, string logPattern = "*.log", int retries = 0, int stall = 0)
+            string? success = null, string? failure = null, string logPattern = "*.log", int retries = 0, int stall = 0,
+            string? ignored = null)
         {
             foreach (var f in Directory.GetFiles(logDir)) File.Delete(f);
             before?.Invoke();
@@ -274,6 +490,7 @@ internal static class DebugSnapshot
                 LogPaths = Path.Combine(logDir, logPattern),
                 SuccessMarkers = success ?? bgi.SuccessMarkers,
                 FailureMarkers = failure ?? bgi.FailureMarkers,
+                IgnoredFailures = ignored,
                 MaxRetries = retries, LogStallMinutes = stall,
             };
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -301,6 +518,18 @@ internal static class DebugSnapshot
                 "if ($n -eq 0) { W 'bgi.log' '任务结束：\"取消自动任务\"'; W 'bgi.log' '一条龙和配置组任务结束' } else { W 'bgi.log' '一条龙和配置组任务结束' }",
             (s, m, _) => s == RunState.Success && m.Contains("重試 1 次後成功"),
             retries: 1);
+
+        // 8b. 忽略清單用繁體寫「地脈花」，記錄是簡體「地脉花」→ 這個失敗不算，判定完成
+        await Case("log-ignored-failure",
+            W + "W 'bgi.log' '自动地脉花执行失败:当前获取焦点的窗口不是原神'; W 'bgi.log' '一条龙和配置组任务结束'",
+            (s, m, _) => s == RunState.Success && m.Contains("忽略"),
+            ignored: "# 註解不算\n地脈花");
+
+        // 8c. 忽略清單只管寫到的項目，其他失敗照樣要重跑
+        await Case("log-ignored-but-other-fails",
+            W + "W 'bgi.log' '自动地脉花执行失败:当前获取焦点的窗口不是原神'; W 'bgi.log' '前往冒险家协会领取奖励执行异常'; W 'bgi.log' '一条龙和配置组任务结束'",
+            (s, m, _) => s == RunState.Incomplete && m.Contains("执行异常"),
+            ignored: "地脈花");
 
         // 9. 程式結束但沒有完成訊息 → 未完成
         await Case("log-no-success-marker",
@@ -337,11 +566,11 @@ internal static class DebugSnapshot
         var tools = Environment.GetEnvironmentVariable("AUTODAILY_TOOLS") is { Length: > 0 } custom ? custom : @"D:\Auto";
         var sandbox = Path.Combine(Path.GetTempPath(), "autodaily-replay");
 
-        (string? Success, string? Failure) Replay(string file, Services.PresetInfo p)
+        (string? Success, string? Failure) Replay(string file, Services.PresetInfo p, string? ignored = null)
         {
             if (Directory.Exists(sandbox)) Directory.Delete(sandbox, true);
             Directory.CreateDirectory(sandbox);
-            var monitor = Services.LogMonitor.Create(Path.Combine(sandbox, "*"), p.SuccessMarkers, p.FailureMarkers, sandbox);
+            var monitor = Services.LogMonitor.Create(Path.Combine(sandbox, "*"), p.SuccessMarkers, p.FailureMarkers, sandbox, ignored);
             monitor.Begin();
             File.Copy(file, Path.Combine(sandbox, "replay.log"));
             monitor.Finish();
@@ -353,11 +582,15 @@ internal static class DebugSnapshot
         {
             // 依先前人工分析：這些日子的一條龍有真的沒完成的項目
             var badDays = new HashSet<string> { "20261031", "20261102", "20261103", "20261104", "20261106", "20261107",
-                "20261108", "20261109", "20261110", "20261111", "20261114", "20261117" };
+                "20261108", "20261109", "20261110", "20261111", "20261114", "20261117",
+                // 11/20：第一次地脈花 OpenCV 例外、重跑時「当前获取焦点的窗口不是原神」
+                "20261120" };
             var preset = Services.Presets.All.First(p => p.Key == "genshin");
             var wrong = new List<string>();
+            // 只看人工核對過的日期範圍（之後的日子沒人核對過，不能拿來當標準答案）
             var files = Directory.GetFiles(bgiDir, "better-genshin-impact2026*.log")
-                .Where(f => string.CompareOrdinal(Path.GetFileName(f), "better-genshin-impact20261028.log") >= 0)
+                .Where(f => string.CompareOrdinal(Path.GetFileName(f), "better-genshin-impact20261028.log") >= 0
+                            && string.CompareOrdinal(Path.GetFileName(f), "better-genshin-impact20261120.log") <= 0)
                 // 只看有跑一條龍的日子（手動開 BetterGI 沒跑一條龍的那天本來就不會有完成訊息）
                 .Where(f => File.ReadAllText(f).Contains("启用一条龙配置"))
                 .OrderBy(f => f).ToList();
@@ -373,11 +606,17 @@ internal static class DebugSnapshot
         var zzzDir = Path.Combine(tools, @"ZZZ\.log");
         if (Directory.Exists(zzzDir))
         {
+            // 11/30 起「丽都城募」（活動結束）每天都失敗：不忽略要抓到，用繁體「麗都城募」忽略後就要算完成
             var preset = Services.Presets.All.First(p => p.Key == "zzz");
-            var results = Directory.GetFiles(zzzDir, "log.txt*").Select(f => (f, r: Replay(f, preset))).ToList();
-            var allGood = results.All(x => x.r.Success != null && x.r.Failure == null);
-            sb.AppendLine($"{(allGood ? "PASS" : "FAIL")} replay-zzz: {results.Count} 個檔 " +
-                          string.Join("; ", results.Where(x => x.r.Success == null || x.r.Failure != null).Select(x => $"{Path.GetFileName(x.f)} fail={x.r.Failure}")));
+            // 只看有跑一條龍的記錄（單純打開一條龍介面沒執行的那天本來就不會有完成訊息）
+            var results = Directory.GetFiles(zzzDir, "log.txt*")
+                .Where(f => ReadShared(f).Any(l => l.Contains("指令[ 一条龙 ]")))
+                .Select(f => (f, raw: Replay(f, preset), ignored: Replay(f, preset, "麗都城募"))).ToList();
+            var eventFails = results.Count(x => x.raw.Failure?.Contains("丽都城募") == true);
+            var allGood = results.All(x => x.ignored.Success != null && x.ignored.Failure == null);
+            sb.AppendLine($"{(allGood ? "PASS" : "FAIL")} replay-zzz: {results.Count} 個檔，其中 {eventFails} 個有「丽都城募」失敗（忽略後都算完成） " +
+                          string.Join("; ", results.Where(x => x.ignored.Success == null || x.ignored.Failure != null)
+                              .Select(x => $"{Path.GetFileName(x.f)} fail={x.ignored.Failure}")));
         }
 
         var maaDir = Path.Combine(tools, @"MaaEnd-win-x86_64-v2.2.0\debug");
@@ -397,11 +636,40 @@ internal static class DebugSnapshot
                 var (_, bad) = Replay(f, preset);
                 if ((bad != null) != expectedFail.Contains(Path.GetFileName(f))) wrong.Add(Path.GetFileName(f));
             }
-            var mxuOk = Directory.GetFiles(maaDir, "2026-11-1*.log").Count(f => Replay(f, preset).Success != null);
-            // 長行要從符合處附近截取，才看得到是哪個任務失敗
-            var sample = files.Where(f => expectedFail.Contains(Path.GetFileName(f))).Select(f => Replay(f, preset).Failure).FirstOrDefault(x => x != null);
-            sb.AppendLine($"{(sample != null && sample.Contains("Tasker.Task.Failed") && sample.Contains("entry") ? "PASS" : "FAIL")} failure-snippet: {sample}");
-            sb.AppendLine($"{(wrong.Count == 0 ? "PASS" : "FAIL")} replay-maaend: {files.Length} 個 maafw 檔 {string.Join("; ", wrong)}；MXU 日誌有完成訊息 {mxuOk} 個");
+            var mxuOk = Directory.GetFiles(maaDir, "2026-1*.log").Count(f => Replay(f, preset).Success != null);
+            if (files.Length == 0)
+            {
+                sb.AppendLine("SKIP failure-snippet / replay-maaend: 人工核對過的 11 月 maafw 記錄已被 MaaEnd 刪除");
+            }
+            else
+            {
+                // 長行要從符合處附近截取，才看得到是哪個任務失敗
+                var sample = files.Where(f => expectedFail.Contains(Path.GetFileName(f))).Select(f => Replay(f, preset).Failure).FirstOrDefault(x => x != null);
+                sb.AppendLine($"{(sample != null && sample.Contains("Tasker.Task.Failed") && sample.Contains("entry") ? "PASS" : "FAIL")} failure-snippet: {sample}");
+                sb.AppendLine($"{(wrong.Count == 0 ? "PASS" : "FAIL")} replay-maaend: {files.Length} 個 maafw 檔 {string.Join("; ", wrong)}");
+            }
+
+            // 目前還留著的記錄：有 Tasker.Task.Failed 的檔案都要被抓到；忽略失敗的那個任務名稱後就不算
+            var current = Directory.GetFiles(maaDir, "maafw*.log");
+            int withFail = 0, caught = 0, withEntry = 0, ignoredOk = 0;
+            foreach (var f in current)
+            {
+                if (!ReadShared(f).Any(l => l.Contains("Tasker.Task.Failed"))) continue;
+                withFail++;
+                var raw = Replay(f, preset).Failure;
+                if (raw == null) continue;
+                caught++;
+
+                var entry = System.Text.RegularExpressions.Regex.Match(raw, "\"entry\":\"([^\"]+)\"").Groups[1].Value;
+                if (entry.Length == 0) continue;
+                withEntry++;
+                // 忽略這個任務後，就算還有其他任務失敗，也不會再是因為它
+                var after = Replay(f, preset, entry).Failure;
+                if (after == null || !after.Contains($"\"entry\":\"{entry}\"")) ignoredOk++;
+            }
+            var maaOk = caught == withFail && ignoredOk == withEntry;
+            sb.AppendLine($"{(maaOk ? "PASS" : "FAIL")} replay-maaend-current: {current.Length} 個檔，{withFail} 個有任務失敗、抓到 {caught} 個；" +
+                          $"忽略該任務後不再因它判失敗 {ignoredOk}/{withEntry} 個；MXU 日誌有完成訊息 {mxuOk} 個");
         }
 
         var duduDir = Path.Combine(tools, @"MaaDuDuL-win-x86_64-v1.4.0\logs");
@@ -410,15 +678,15 @@ internal static class DebugSnapshot
             var preset = Services.Presets.All.First(p => p.Key == "dudul");
             var segmentFile = Path.Combine(Path.GetTempPath(), "autodaily-dudul-segment.log");
 
-            (string? Success, string? Failure) ReplayLines(IEnumerable<string> lines)
+            (string? Success, string? Failure) ReplayLines(IEnumerable<string> lines, string? ignored = null)
             {
                 File.WriteAllLines(segmentFile, lines, new System.Text.UTF8Encoding(false));
-                return Replay(segmentFile, preset);
+                return Replay(segmentFile, preset, ignored);
             }
 
-            // 把每天的記錄切成一次一次的執行：從「開始任務：啟動遊戲」到「全部完成／運行失敗／放棄」
+            // 把每天的記錄切成一次一次的執行：從「開始任務：啟動遊戲」到「全部完成／運行失敗／放棄／（-q 模式）程式關閉」
             var runStart = new System.Text.RegularExpressions.Regex("(開始任務|开始任务)：🟢");
-            var runEnd = new System.Text.RegularExpressions.Regex("任[务務]已全部完成|任[务務](運行|运行)失[敗败]|已放[棄弃]本次任[务務]");
+            var runEnd = new System.Text.RegularExpressions.Regex("任[务務]已全部完成|任[务務](運行|运行)失[敗败]|已放[棄弃]本次任[务務]|应用已关闭");
             var taskFailed = new System.Text.RegularExpressions.Regex("任[务務]失[敗败]：");
             int runs = 0, okRuns = 0;
             var wrong = new List<string>();
@@ -433,7 +701,10 @@ internal static class DebugSnapshot
                     if (!runEnd.IsMatch(line)) continue;
 
                     runs++;
-                    var expectOk = line.Contains("全部完成") && !current.Any(taskFailed.IsMatch);
+                    // 跑到最後：全部完成、運行失敗（有項目失敗的總結），或 -q 模式結尾的 SUCCEEDED／FAILED
+                    var finished = line.Contains("全部完成") || line.Contains("運行失敗") || line.Contains("运行失败")
+                                   || current.Any(l => l.Contains("停止前状态：SUCCEEDED") || l.Contains("停止前状态：FAILED"));
+                    var expectOk = finished && !current.Any(taskFailed.IsMatch);
                     if (expectOk) okRuns++;
                     var (ok, bad) = ReplayLines(current);
                     if ((ok != null && bad == null) != expectOk)
@@ -449,7 +720,40 @@ internal static class DebugSnapshot
                                                                && string.CompareOrdinal(l, "[2026-11-18 17:55:43") < 0))
                 : (null, null);
             var connectOk = connectFail.Success != null && connectFail.Failure?.Contains("初始化控制器失败") == true;
-            sb.AppendLine($"{(connectOk ? "PASS" : "FAIL")} dudul-connect-fail: ok={connectFail.Success != null} fail={connectFail.Failure}");
+            if (File.Exists(today))
+                sb.AppendLine($"{(connectOk ? "PASS" : "FAIL")} dudul-connect-fail: ok={connectFail.Success != null} fail={connectFail.Failure}");
+            else
+                sb.AppendLine("SKIP dudul-connect-fail: 11/18 的記錄已被 MaaDuDuL 刪除");
+
+            // 用 -q 自動關閉時沒有「任務已全部完成」，結尾只有「停止前状态：SUCCEEDED／FAILED」（MaaDuDuL 只留約兩週記錄，找不到就略過）
+            (string? Success, string? Failure)? Between(string day, string from, string to, string? ignored = null)
+            {
+                var file = Path.Combine(duduDir, $"log-{day}.log");
+                if (!File.Exists(file)) return null;
+                return ReplayLines(ReadShared(file).Where(l => string.CompareOrdinal(l, from) >= 0 && string.CompareOrdinal(l, to) < 0), ignored);
+            }
+
+            // 12/02：全部成功 → 完成
+            if (Between("20261202", "[2026-12-02 16:10:33", "[2026-12-02 16:39:56") is { } allOk)
+                sb.AppendLine($"{(allOk.Success != null && allOk.Failure == null ? "PASS" : "FAIL")} dudul-quit-success: ok={allOk.Success} fail={allOk.Failure}");
+            else
+                sb.AppendLine("SKIP dudul-quit-success: 12/02 的記錄已被 MaaDuDuL 刪除");
+
+            // 12/04：勝者的暴打場、教團巡禮失敗，結尾 FAILED → 沒忽略算未完成；把這兩項列進忽略清單就算完成
+            const string ignoreTwo = "# 例\n勝者的暴打場\n教团巡礼";
+            var twoFailed = Between("20261204", "[2026-12-04 16:46:24", "[2026-12-04 17:01:27");
+            var twoIgnored = Between("20261204", "[2026-12-04 16:46:24", "[2026-12-04 17:01:27", ignoreTwo);
+            if (twoFailed is { } tf && twoIgnored is { } ti)
+                sb.AppendLine($"{(tf.Failure != null && ti.Success != null && ti.Failure == null ? "PASS" : "FAIL")} dudul-ignore-items: " +
+                              $"不忽略 fail={tf.Failure}；忽略後 ok={ti.Success} fail={ti.Failure}");
+            else
+                sb.AppendLine("SKIP dudul-ignore-items: 12/04 的記錄已被 MaaDuDuL 刪除");
+
+            // 11/21：啟動遊戲失敗、後面一路失敗、結尾 NOT_STARTED → 就算忽略那兩項也還是未完成
+            if (Between("20261121", "[2026-11-21 22:34:11", "[2026-11-21 22:48:53", ignoreTwo) is { } startFail)
+                sb.AppendLine($"{(startFail.Failure != null && startFail.Success == null ? "PASS" : "FAIL")} dudul-start-fail: ok={startFail.Success} fail={startFail.Failure}");
+            else
+                sb.AppendLine("SKIP dudul-start-fail: 11/21 的記錄已被 MaaDuDuL 刪除");
             sb.AppendLine($"{(wrong.Count == 0 && runs > 0 ? "PASS" : "FAIL")} replay-dudul: {runs} 次執行（完成 {okRuns}） {string.Join("; ", wrong)}");
         }
     }

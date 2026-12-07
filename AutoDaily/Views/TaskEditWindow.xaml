@@ -199,8 +199,13 @@
                             <TextBlock Style="{StaticResource FieldLabel}" Text="代表沒完成的文字（一行一個，出現任一行就重跑）" />
                             <TextBox Style="{StaticResource MultiLineBox}"
                                      Text="{Binding FailureMarkers, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="可以忽略的失敗（一行一個；未完成訊息那一行包含這些文字就不算，不會重跑）" />
+                            <TextBox Style="{StaticResource MultiLineBox}" MinHeight="40"
+                                     Text="{Binding IgnoredFailures, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBlock Style="{StaticResource HintText}"
-                                       Text="以 re: 開頭的行是正規表示式，# 開頭是註解。三欄都留空就不做完成檢查。" />
+                                       Text="不重要、常常失敗的項目寫在這裡，例如「勝者的暴打場」「地脈花」；繁體、簡體都認得。被忽略的失敗仍會記在執行紀錄裡。" />
+                            <TextBlock Style="{StaticResource HintText}"
+                                       Text="以 re: 開頭的行是正規表示式，# 開頭是註解。記錄檔、完成、未完成三欄都留空就不做完成檢查。" />
 
                             <Grid>
                                 <Grid.ColumnDefinitions>

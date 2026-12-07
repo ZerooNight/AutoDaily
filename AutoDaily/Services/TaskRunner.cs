@@ -74,12 +74,21 @@ public static class TaskRunner
         }
         catch (OperationCanceledException)
         {
+            // 模擬器開到一半就按停止：只有「全部關閉」才把它關掉
+            if (settings.StopBehavior == StopBehavior.CloseAll && task.StartEmulator) await MuMu.ShutdownAsync(task);
             return new(RunState.Stopped, "已由使用者中止");
         }
         var prepTime = prep.Elapsed;
 
         // 先記下記錄檔目前的位置，之後只看這次新寫入的內容
-        var logs = LogMonitor.Create(task.LogPaths, task.SuccessMarkers, task.FailureMarkers, toolDir);
+        var logs = LogMonitor.Create(task.LogPaths, task.SuccessMarkers, task.FailureMarkers, toolDir, task.IgnoredFailures);
+        var ignoredReported = 0;
+        void ReportIgnored()
+        {
+            // 有些工具同一個失敗會寫好幾行，只列前幾筆
+            for (; ignoredReported < Math.Min(logs.IgnoredFailures.Count, 5); ignoredReported++)
+                Logger.Write($"　記錄檔出現可忽略的失敗（不重跑）：{logs.IgnoredFailures[ignoredReported]}");
+        }
         logs.Begin();
 
         Process? process;
@@ -157,6 +166,7 @@ public static class TaskRunner
                     {
                         lastLogPoll = clock.Elapsed;
                         logs.Poll();
+                        ReportIgnored();
 
                         if (logs.FailureLine != null && !failureReported)
                         {
@@ -195,8 +205,21 @@ public static class TaskRunner
             }
             catch (OperationCanceledException)
             {
-                Logger.Write("　正在關閉自動化程式…", LogLevel.Warn);
-                await Task.Run(watcher.KillTools);
+                switch (settings.StopBehavior)
+                {
+                    case StopBehavior.KeepAll:
+                        Logger.Write("　已停止監看；自動化程式與遊戲都沒有關閉，可以直接接手", LogLevel.Warn);
+                        break;
+                    case StopBehavior.CloseAll:
+                        Logger.Write("　正在關閉自動化程式與遊戲…", LogLevel.Warn);
+                        await Task.Run(watcher.KillTools);
+                        await CloseGamesAsync(task, games);
+                        break;
+                    default:
+                        Logger.Write("　正在關閉自動化程式（遊戲保留，可以直接接手）…", LogLevel.Warn);
+                        await Task.Run(watcher.KillTools);
+                        break;
+                }
                 return new(RunState.Stopped, "已由使用者中止");
             }
 
@@ -215,6 +238,7 @@ public static class TaskRunner
             if (logs.Configured)
             {
                 logs.Finish();
+                ReportIgnored();
                 if (!logs.AnyFileSeen)
                     return new(RunState.Warning, "程式已結束，但找不到記錄檔，無法確認是否完成（請檢查「記錄檔位置」）");
                 if (logs.FailureLine != null)
@@ -222,7 +246,9 @@ public static class TaskRunner
                 if (logs.HasSuccessMarkers && logs.SuccessLine == null)
                     return new(RunState.Incomplete, "程式結束了，但記錄檔沒有出現完成訊息", Retryable: true);
                 if (logs.HasSuccessMarkers)
-                    return new(RunState.Success, "完成（已從記錄檔確認）");
+                    return new(RunState.Success, logs.IgnoredCount > 0
+                        ? "完成（已從記錄檔確認；有些不重要的失敗已依設定忽略）"
+                        : "完成（已從記錄檔確認）");
             }
 
             if (exitCode is int code && code != 0)

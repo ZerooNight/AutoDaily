@@ -25,12 +25,29 @@ public enum PostAction
     Shutdown,
 }
 
+/// <summary>按「停止」時要關掉哪些程式。</summary>
+public enum StopBehavior
+{
+    /// <summary>關閉自動化程式，遊戲（含啟動器、模擬器）留著，可以直接接手。</summary>
+    KeepGame,
+    /// <summary>什麼都不關，只停止本程式的排程與監看。</summary>
+    KeepAll,
+    /// <summary>自動化程式與遊戲都關閉。</summary>
+    CloseAll,
+}
+
 public sealed class AppSettings
 {
     public PostAction PostAction { get; set; } = PostAction.None;
 
+    /// <summary>按「停止」時要關掉哪些程式。</summary>
+    public StopBehavior StopBehavior { get; set; } = StopBehavior.KeepGame;
+
     /// <summary>每個任務之間的等待秒數。</summary>
     public int DelayBetweenSeconds { get; set; } = 10;
+
+    /// <summary>執行期間把電腦靜音，跑完（含中止）再恢復。</summary>
+    public bool MuteDuringRun { get; set; } = true;
 
     /// <summary>不需要等待它結束的背景程式（例如常駐的 adb）。</summary>
     public string IgnoreProcesses { get; set; } =

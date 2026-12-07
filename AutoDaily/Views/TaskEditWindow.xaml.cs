@@ -267,6 +267,7 @@ public partial class TaskEditWindow : Window
         _task.LogPaths ??= "";
         _task.SuccessMarkers ??= "";
         _task.FailureMarkers ??= "";
+        _task.IgnoredFailures ??= "";
         if (string.IsNullOrWhiteSpace(_task.Badge)) _task.Badge = _task.Name.Trim()[..1];
         _task.Name = _task.Name.Trim();
         _task.ExePath = _task.ExePath.Trim().Trim('"');

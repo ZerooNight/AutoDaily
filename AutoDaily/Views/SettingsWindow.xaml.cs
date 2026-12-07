@@ -20,7 +20,11 @@ public partial class SettingsWindow : Window
         PostClose.IsChecked = settings.PostAction == PostAction.CloseApp;
         PostSleep.IsChecked = settings.PostAction == PostAction.Sleep;
         PostShutdown.IsChecked = settings.PostAction == PostAction.Shutdown;
+        StopKeepGame.IsChecked = settings.StopBehavior == StopBehavior.KeepGame;
+        StopKeepAll.IsChecked = settings.StopBehavior == StopBehavior.KeepAll;
+        StopCloseAll.IsChecked = settings.StopBehavior == StopBehavior.CloseAll;
         DelayBox.Text = settings.DelayBetweenSeconds.ToString(CultureInfo.InvariantCulture);
+        MuteToggle.IsChecked = settings.MuteDuringRun;
         ScheduleToggle.IsChecked = settings.ScheduleEnabled;
         TimeBox.Text = settings.ScheduleTime;
         CatchUpToggle.IsChecked = settings.ScheduleCatchUp;
@@ -73,7 +77,12 @@ public partial class SettingsWindow : Window
             PostSleep.IsChecked == true ? PostAction.Sleep :
             PostShutdown.IsChecked == true ? PostAction.Shutdown :
             PostAction.None;
+        _settings.StopBehavior =
+            StopKeepAll.IsChecked == true ? StopBehavior.KeepAll :
+            StopCloseAll.IsChecked == true ? StopBehavior.CloseAll :
+            StopBehavior.KeepGame;
         _settings.DelayBetweenSeconds = delay;
+        _settings.MuteDuringRun = MuteToggle.IsChecked == true;
         _settings.ScheduleEnabled = scheduleOn;
         _settings.ScheduleTime = time.ToString(@"hh\:mm");
         _settings.ScheduleCatchUp = catchUp;

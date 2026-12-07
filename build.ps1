@@ -1,4 +1,4 @@
-# 建置單一執行檔：publish\AutoDaily.exe
+﻿# 建置單一執行檔：publish\AutoDaily.exe
 $ErrorActionPreference = 'Stop'
 $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
 # PATH 上的 dotnet 可能只有執行環境沒有 SDK，這時改用使用者目錄下的安裝
